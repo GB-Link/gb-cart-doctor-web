@@ -157,7 +157,7 @@ function* payloadProgram(env) {
         let rx = yield C.G_READY;
         if (((rx & 0xFFFF0000) >>> 0) !== C.M_MAGIC) continue;
         const cmd = rx & 0xFFFF;
-        if (cmd === 0 || cmd > C.CMD_CART_RUN) continue;
+        if (cmd === 0 || cmd > C.CMD_DUMP_RANGE) continue;
         rx = yield echoWord(cmd);
         if (rx !== C.M_GO) continue;
 
@@ -175,6 +175,18 @@ function* payloadProgram(env) {
             const padded = new Uint32Array(bytes / 4);
             padded.set(result);
             yield* streamToMaster(padded);
+            continue;
+        }
+
+        if (cmd === C.CMD_DUMP_RANGE) {
+            const start = (yield 0) >>> 0;
+            const len = (yield start) >>> 0;
+            const chk = (yield len) >>> 0;
+            if (chk !== (~(start ^ len) >>> 0) || len === 0 || (start | len) % 0x100 ||
+                start >= 0x2000000 || len > 0x2000000 - start) continue;
+            yield { busy: env.probeBusyPolls };
+            if (!(yield* doneGate())) continue;
+            yield* streamRom(env.romWordsAll().subarray(start / 4, (start + len) / 4), env.guardPolls);
             continue;
         }
 
@@ -260,6 +272,7 @@ class FakeUsb {
         this.dropAt = opts.dropAt ?? -1;          // ... or just this one
         this.endAt = -1;                          // where the first end record went
         this.from = opts.from ?? 0;               // repeating faults start after this
+        this.corruptTx = null;                    // or a function that rewrites words to the GBA
     }
     periodic(every) {
         return every > 0 && this.exchanges > this.from && this.exchanges % every === 0;
@@ -273,6 +286,7 @@ class FakeUsb {
             if (this.exchanges === this.corruptTxAt || this.periodic(this.corruptTxEvery)) {
                 w = (w ^ 0x00400000) >>> 0;
             }
+            if (this.corruptTx) w = this.corruptTx(w) >>> 0;
             const drop = this.exchanges === this.dropAt || this.periodic(this.dropEvery);
             let r = drop ? BUSY_WORD : this.gba.exchange(w) >>> 0;
             if (this.endAt < 0 && w === C.M_SPOLL && (r >>> 24) === C.R_END) this.endAt = this.exchanges;
@@ -583,6 +597,22 @@ test("dumpRom recovers from a missed end record", async () => {
     const { client } = makeClient(env, { dropAt: clean.usb.endAt });
     const { data } = await client.dumpRom(() => {});
     assert.deepEqual(data, env.rom);
+});
+
+test("dumpRange returns the asked-for part of the ROM", async () => {
+    const env = makeEnv({ romMB: 1, fills: [[0x30000, 0x8000, 0xFF]] });
+    const { client } = makeClient(env);
+    const data = await client.dumpRange(0x20000, 0x40000);
+    assert.deepEqual(data, env.rom.subarray(0x20000, 0x60000));
+});
+
+test("dumpRange is refused when the range arrives garbled", async () => {
+    const env = makeEnv({ romMB: 1 });
+    const { client, usb } = makeClient(env);
+    usb.corruptTx = (word) => (word === 0x40000 ? 0x40100 : word);
+    await assert.rejects(client.dumpRange(0x20000, 0x40000), (e) => e.code === "desync");
+    usb.corruptTx = null;
+    assert.deepEqual(await client.dumpRange(0, 0x100), env.rom.subarray(0, 0x100));
 });
 
 test("an abandoned ROM stream is aborted by the next operation", async () => {

@@ -21,13 +21,14 @@
 
 // Must match cartops.h on the GBA. Each op is four 32-bit words: the op
 // number and three arguments. W16/RD16 write and read 16-bit words; W8S/RD8S
-// use the 8-bit SRAM area. ST_ values are the program's final status, K_
+// use the 8-bit SRAM area, and WR8S/CRC8S write and checksum a block of it.
+// ST_ values are the program's final status, K_
 // values say how a profile's command address (absolute, sector, program
 // address) and value (immediate, buffer size, program data) are filled in,
 // and SHOW_ values pick what the GBA screen says.
 const CARTOP = {
     END: 0, W16: 1, W8S: 2, RD16: 3, RD8S: 4, WAIT: 5, DELAY: 6, CFG: 7,
-    PROG: 8, VERIFY: 9, CRC32: 10, SHOW: 11, SRCMD: 12,
+    PROG: 8, VERIFY: 9, CRC32: 10, SHOW: 11, SRCMD: 12, WR8S: 13, CRC8S: 14,
     BLANK: 0xFFFFFFFF, SAME: 0xFFFFFFFF,
     ST_OK: 0, ST_TIMEOUT: 1, ST_BAD_OP: 2, ST_OVERFLOW: 3,
     SET_AMD: 1, SET_INTEL: 2,
@@ -89,6 +90,8 @@ class CartOpProgram {
     delay(us) { return this._op(CARTOP.DELAY, us); }
     cfg(ref) { return this._op(CARTOP.CFG, ref, ref.length); }
     prog(ref, addr, bytes) { return this._op(CARTOP.PROG, ref, addr, bytes, 2); }
+    wr8s(ref, addr, bytes) { return this._op(CARTOP.WR8S, ref, addr, bytes); }
+    crc8s(addr, bytes) { return this._op(CARTOP.CRC8S, addr, bytes, 0, 1); }
     verify(ref, addr, bytes) { return this._op(CARTOP.VERIFY, ref === null ? CARTOP.BLANK : ref, addr, bytes, 2); }
     crc32(addr, bytes) { return this._op(CARTOP.CRC32, addr, bytes, 0, 1); }
     show(id, pct = 0) { return this._op(CARTOP.SHOW, id, Math.max(0, Math.min(100, Math.floor(pct)))); }
@@ -687,6 +690,12 @@ class GbaFlashcart {
             prog.w16(0xB5AC97 * 2, bank2);
             prog.w16(0x987654 * 2, 0x5354);
             prog.w16(0xF12345 * 2, 0x9413);
+        } else if (p.flash_bank_select_type === 3) {   // ChisFlash 1.0G: 4 MB pieces
+            // The same two registers as type 1, with the piece inside the
+            // 32 MB bank in the second. The size register is left alone,
+            // as the cart's own tool does.
+            prog.w8s(2, ((bank >> 3) & 0xF) << 4);
+            prog.w8s(3, 0x40 | ((bank & 7) << 3));
         }
     }
 
@@ -960,6 +969,108 @@ class GbaFlashcart {
             sectors: todo ? todo.length : null,
             seconds: (Date.now() - t0) / 1000,
         };
+    }
+
+    /**
+     * Write whole flash sectors anywhere on the chip, in the order given:
+     * used for multi-game carts, where a change touches scattered sectors.
+     * jobs: [{ addr, data }], each exactly one sector. A sector that already
+     * holds its data is skipped, and one that is blank isn't erased first.
+     * opts: { profile, onProgress(done, total, phase) }
+     * Returns { written, skipped, erased, seconds }.
+     */
+    async writeSectors(jobs, opts = {}) {
+        this.cancelRequested = false;
+        const det = this.detected || {};
+        const p = opts.profile || det.profile;
+        if (!p) throw new FlashcartError("no-flash", "Detect the flash cart first");
+        const cfi = det.cfi || await this._readProfileCfi(p);
+        const onProgress = opts.onProgress || (() => {});
+        const t0 = Date.now();
+        const plan = GbaFlashcart.writePlan(p, cfi);
+        const bankSize = p.flash_bank_size || BANK_WINDOW;
+        const bankOf = (off) => Math.floor(off / bankSize);
+        if (!p.commands.sector_erase) {
+            throw new FlashcartError("unsupported", "This flash cart can only be erased whole.");
+        }
+
+        let prog = new CartOpProgram();
+        this._selectBank(prog, p, 0);
+        GbaFlashcart._fullReset(prog, p, bankSize);
+        GbaFlashcart._writeCmds(prog, p.commands.unlock);
+        await this.exec(prog);
+
+        // What each sector holds now: the right data, nothing, or something else.
+        const todo = [];
+        let skipped = 0;
+        for (let i = 0; i < jobs.length;) {
+            this._checkCancel();
+            prog = new CartOpProgram();
+            const bank = bankOf(jobs[i].addr);
+            this._selectBank(prog, p, bank);
+            const batch = [];
+            while (i < jobs.length && batch.length < 128 && bankOf(jobs[i].addr) === bank) {
+                const j = jobs[i++], a = j.addr % bankSize;
+                batch.push({ j, crc: prog.crc32(a, j.data.length), blank: prog.verify(null, a, j.data.length) });
+            }
+            prog.show(CARTOP.SHOW_VERIFY, (i / jobs.length) * 100);
+            const r = await this.exec(prog, 300000);
+            for (const b of batch) {
+                if (r.word(b.crc) === crc32(b.j.data)) skipped++;
+                else todo.push({ j: b.j, blank: r.word(b.blank, 0) === CARTOP.SAME });
+            }
+            onProgress(i, jobs.length, "compare");
+        }
+
+        const eraseOne = async (j) => {
+            const ep = new CartOpProgram();
+            this._selectBank(ep, p, bankOf(j.addr));
+            GbaFlashcart._eraseSector(ep, p, j.addr % bankSize);
+            const r = await this.exec(ep, ERASE_TIMEOUT_MS + 30000);
+            if (!r.ok) {
+                await this._showFail();
+                throw new FlashcartError("timeout",
+                    `Erasing the sector at ${hex(j.addr)} timed out. Clean the cart contacts and try again.`);
+            }
+        };
+        const writeOne = async (j, pct) => {
+            for (let off = 0; off < j.data.length; off += FLASH_CHUNK) {
+                const part = j.data.subarray(off, Math.min(j.data.length, off + FLASH_CHUNK));
+                if (!await this._writeRange(p, plan, bankSize, j.addr + off, part, pct)) return false;
+            }
+            return true;
+        };
+
+        const totalBytes = todo.reduce((n, t) => n + t.j.data.length, 0);
+        let done = 0, erased = 0;
+        for (const t of todo) {
+            this._checkCancel();
+            const pct = totalBytes ? (done / totalBytes) * 100 : 100;
+            if (!t.blank) {
+                prog = new CartOpProgram();
+                prog.show(CARTOP.SHOW_ERASE, pct);
+                await this.exec(prog, 10000);
+                await eraseOne(t.j);
+                erased++;
+            }
+            if (!await writeOne(t.j, pct)) {
+                this.log(`Verify failed near ${hex(this.lastFailAddr)} — erasing and rewriting once.`, "error");
+                await eraseOne(t.j);
+                if (!await writeOne(t.j, pct)) {
+                    await this._showFail();
+                    throw this.lastVerifyError;
+                }
+            }
+            done += t.j.data.length;
+            onProgress(done, totalBytes, "write");
+        }
+
+        prog = new CartOpProgram();
+        GbaFlashcart._fullReset(prog, p, bankSize);
+        this._selectBank(prog, p, 0);
+        prog.show(CARTOP.SHOW_DONE);
+        await this.exec(prog);
+        return { written: todo.length, skipped, erased, seconds: (Date.now() - t0) / 1000 };
     }
 
     /**

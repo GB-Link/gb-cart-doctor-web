@@ -56,7 +56,9 @@ const GBA_CART = {
     CMD_DUMP_BIOS: 5,
     CMD_INFO: 6,
     CMD_CART_RUN: 7,
+    CMD_DUMP_RANGE: 8,
 
+    ROM_WINDOW: 0x2000000,     // the GBA sees 32 MB of ROM at a time
     SECTION_BYTES: 0x100,
     SECTION_WORDS: 0x40,
     BIOS_BYTES: 0x4000,
@@ -455,6 +457,26 @@ class GbaCartClient {
         }
         const data = await this._streamRecords(gamesize, onProgress);
         return { data, gamesize };
+    }
+
+    /**
+     * Read `length` bytes of the cartridge's ROM area starting at `start`
+     * (both multiples of 256, inside the 32 MB the GBA sees), without
+     * looking for a header first. Multi-game carts use this after pointing
+     * the cart's bank register at the part they want. Sent like a ROM dump.
+     */
+    async dumpRange(start, length, onProgress) {
+        const C = GBA_CART;
+        if (length <= 0 || (start | length) % C.SECTION_BYTES || start + length > C.ROM_WINDOW) {
+            throw new GbaCartError("link", `Bad ROM range ${start}+${length}`);
+        }
+        await this._command(C.CMD_DUMP_RANGE);
+        const echo = await this._xferBatch([start, length, (~(start ^ length)) >>> 0]);
+        if (echo[1] !== start || echo[2] !== length) {
+            throw new GbaCartError("desync", "The GBA did not take the ROM range");
+        }
+        await this._waitDone(60000); // a scan for runs of repeated data
+        return this._streamRecords(length, onProgress);
     }
 
     /** Dump the cartridge save. Returns { data, savesize }. */

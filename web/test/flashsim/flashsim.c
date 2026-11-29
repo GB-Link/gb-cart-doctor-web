@@ -14,12 +14,23 @@
  *     full reorderings), two 8-bit chips sharing the 16-bit bus ("double
  *     die"), two interleaved chips (Flash2Advance), and 32 MB banks selected
  *     through SRAM registers.
+ *   - A multi-game cart (multi=1): one big chip seen through a 32 MB window
+ *     that two SRAM registers slide in 512 KB steps, a lock bit that freezes
+ *     them, a 128 KB save chip in two halves picked by a write to ROM
+ *     address 0x1000000, and optionally (chm1=1) the signature that
+ *     fragment-management carts answer with.
  *
  * Usage: flashsim key=value ... (the keys are in parseArgs). Requests on stdin:
  *   'R' u32 len, bytes   -> u32 words, words   (run an op buffer)
  *   'D' u32 off, u32 len -> bytes               (linear cart image, banks
  *                                                 concatenated, as the GBA reads it)
  *   'S'                  -> u32 count, stats
+ *   'W' u32 off, u32 len, bytes                 (put bytes straight into the chip)
+ *   'G' u32 off, u32 len -> bytes               (what the GBA reads now, through
+ *                                                 the current bank or window)
+ *   'P'                  -> 0x20000 bytes        (the save chip)
+ *   'Q' u32 off, u32 len, bytes                 (put bytes straight into the save chip)
+ *   'X'                                         (cart taken out and put back)
  * All integers little-endian.
  */
 #include <stdio.h>
@@ -52,6 +63,7 @@ typedef struct {
 
 static struct {
 	int type, cfi, interleave, lanes, idShift, banks, lockedInit, bootTop, bootBottom;
+	int multi, chm1;
 	u32 size;          /* bytes per chip */
 	u32 cfiSize;       /* size CFI reports, 0 = the real size */
 	int mirror;        /* past the chip: 1 = repeats the chip, 0 = open bus */
@@ -74,8 +86,12 @@ static struct {
 
 static Chip *chips;
 static int nChips;
-static u8 sram[0x10000];
+static u8 sram[2][0x10000];
+static int sramBank;
 static int bank;
+static u32 winBase;    /* multi: where the 32 MB window starts on the chip */
+static int winLocked;
+static u8 winReg[2];
 static long sProg, sBuf, sErase, sChip, sErrors, sOverprog;
 static unsigned long tickCalls;
 
@@ -212,9 +228,14 @@ static void eraseWords(Chip *c, u32 start, u32 len)
 	for (u32 i = 0; i < len && start + i < chipWords(); i++) c->mem[start + i] = 0xFFFF;
 }
 
+/* A command's address as the chip decodes it. A big chip only looks at the
+ * low address lines, so commands work wherever the window points. */
+static u32 cmdAddr(u32 w) { return cfgS.multi ? (w & 0x7FF) : w; }
+
 static void amdWrite(Chip *c, u32 w, u16 pin)
 {
 	const u16 cmd = pin & 0xFF;
+	const u32 ca = cmdAddr(w);
 	switch (c->st) {
 	case A_PROG:
 		amdProgram(c, w, pin, cfgS.busyProg);
@@ -261,11 +282,11 @@ static void amdWrite(Chip *c, u32 w, u16 pin)
 	case A_FAULT:
 		return;
 	case A_READ: case A_AUTO: case A_CFI:
-		if (w == cfgS.u1 && cmd == 0xAA) c->st = A_U1;
-		else if (w == 0x55 && cmd == 0x98 && cfgS.cfi && c->st != A_CFI) c->st = A_CFI;
+		if (ca == cfgS.u1 && cmd == 0xAA) c->st = A_U1;
+		else if (ca == 0x55 && cmd == 0x98 && cfgS.cfi && c->st != A_CFI) c->st = A_CFI;
 		return;
 	case A_U1:
-		c->st = (w == cfgS.u2 && cmd == 0x55) ? A_U2 : A_READ;
+		c->st = (ca == cfgS.u2 && cmd == 0x55) ? A_U2 : A_READ;
 		return;
 	case A_U2:
 		if (cmd == 0x25 && cfgS.buf) {
@@ -275,14 +296,14 @@ static void amdWrite(Chip *c, u32 w, u16 pin)
 			c->st = A_BCOUNT;
 			return;
 		}
-		if (w != cfgS.u1) { c->st = A_READ; return; }
+		if (ca != cfgS.u1) { c->st = A_READ; return; }
 		c->st = cmd == 0x90 ? A_AUTO : cmd == 0xA0 ? A_PROG : cmd == 0x80 ? A_E1 : A_READ;
 		return;
 	case A_E1:
-		c->st = (w == cfgS.u1 && cmd == 0xAA) ? A_E2 : A_READ;
+		c->st = (ca == cfgS.u1 && cmd == 0xAA) ? A_E2 : A_READ;
 		return;
 	case A_E2:
-		c->st = (w == cfgS.u2 && cmd == 0x55) ? A_E3 : A_READ;
+		c->st = (ca == cfgS.u2 && cmd == 0x55) ? A_E3 : A_READ;
 		return;
 	case A_E3:
 		if (cmd == 0x30) {
@@ -292,7 +313,7 @@ static void amdWrite(Chip *c, u32 w, u16 pin)
 			c->busy = cfgS.busyErase;
 			c->busyErase = 1;
 			sErase++;
-		} else if (cmd == 0x10 && w == cfgS.u1) {
+		} else if (cmd == 0x10 && ca == cfgS.u1) {
 			eraseWords(c, 0, chipWords());
 			c->busy = cfgS.busyChip;
 			c->busyErase = 1;
@@ -427,6 +448,11 @@ static u16 intelRead(Chip *c, u32 w)
 static Chip *route(u32 a, u32 *w)
 {
 	a &= 0x1FFFFFE;
+	if (cfgS.multi) {
+		if (winBase + a >= cfgS.size) return NULL;
+		*w = (winBase + a) >> 1;
+		return &chips[0];
+	}
 	if (cfgS.interleave) {
 		u32 wa = a >> 2;
 		if (wa >= chipWords()) return NULL;
@@ -463,6 +489,10 @@ u16 sim_rom_rd(u32 a)
 void sim_rom_wr(u32 a, u16 v)
 {
 	u32 w;
+	if (cfgS.multi && (a & 0x1FFFFFE) == 0x1000000 && v <= 1) {
+		sramBank = v;
+		return;
+	}
 	Chip *c = route(a, &w);
 	if (!c) return;
 	v = toChip(v);
@@ -474,16 +504,30 @@ void sim_rom_wr(u32 a, u16 v)
 	}
 }
 
-u8 sim_sram_rd(u32 a) { return sram[a & 0xFFFF]; }
+u8 sim_sram_rd(u32 a)
+{
+	static const u8 chm1[8] = {'C', 'H', 'M', '1', 1, 3, 63, 8};
+	a &= 0xFFFF;
+	if (cfgS.chm1 && a >= 0xFFF0 && a < 0xFFF8) return chm1[a - 0xFFF0];
+	return sram[sramBank][a];
+}
 
 void sim_sram_wr(u32 a, u8 v)
 {
-	sram[a & 0xFFFF] = v;
+	a &= 0xFFFF;
+	sram[sramBank][a] = v;
+	/* The window registers sit on top of bytes 2 and 3 of the save. Bit 7
+	 * of byte 3 freezes both until the cart loses power. */
+	if (cfgS.multi && (a == 2 || a == 3) && !winLocked) {
+		winReg[a - 2] = v;
+		if (a == 3 && (v & 0x80)) winLocked = 1;
+		winBase = (u32)(winReg[0] >> 4) * 0x2000000 + (u32)(winReg[1] & 0x3F) * 0x80000;
+	}
 	/* Banks switch the way FlashGBX's bank type 1 does it: the bank number
 	 * times 16 goes to SRAM byte 2, then 0x40 to byte 3 and 0 to byte 4. The
 	 * switch takes effect on the write to byte 4. */
-	if (cfgS.banks > 1 && (a & 0xFFFF) == 4)
-		bank = (sram[2] >> 4) % cfgS.banks;
+	if (cfgS.banks > 1 && a == 4)
+		bank = (sram[0][2] >> 4) % cfgS.banks;
 }
 
 /* A clock for the timeouts in cartops.c: one tick every 8 reads of it. */
@@ -518,6 +562,8 @@ static void parseArgs(int argc, char **argv)
 		else if (!strcmp(k, "lanes")) cfgS.lanes = (int)parseNum(v);
 		else if (!strcmp(k, "idshift")) cfgS.idShift = (int)parseNum(v);
 		else if (!strcmp(k, "banks")) cfgS.banks = (int)parseNum(v);
+		else if (!strcmp(k, "multi")) cfgS.multi = (int)parseNum(v);
+		else if (!strcmp(k, "chm1")) cfgS.chm1 = (int)parseNum(v);
 		else if (!strcmp(k, "locked")) cfgS.lockedInit = (int)parseNum(v);
 		else if (!strcmp(k, "seed")) cfgS.seed = parseNum(v);
 		else if (!strcmp(k, "fill")) cfgS.fillFF = !strcmp(v, "ff");
@@ -535,6 +581,7 @@ static void writeU32(u32 v) { fwrite(&v, 4, 1, stdout); }
 /* What the GBA reads at linear offset `off` (banks concatenated) in read mode. */
 static u16 peek(u32 off)
 {
+	if (cfgS.multi) return off < cfgS.size ? chips[0].mem[off >> 1] : 0xFFFF;
 	u32 bankBytes = cfgS.interleave ? cfgS.size * 2 : cfgS.size;
 	u32 b = off / bankBytes, a = off % bankBytes, w;
 	int save = bank;
@@ -581,6 +628,28 @@ int main(int argc, char **argv)
 				u16 v = peek(off + i);
 				fwrite(&v, 2, 1, stdout);
 			}
+		} else if (op == 'W') {
+			u32 off, len;
+			if (!readFull(&off, 4) || !readFull(&len, 4) || off > cfgS.size || len > cfgS.size - off ||
+				!readFull((u8 *)chips[0].mem + off, len)) break;
+		} else if (op == 'G') {
+			u32 off, len;
+			if (!readFull(&off, 4) || !readFull(&len, 4)) break;
+			for (u32 i = 0; i < len; i += 2) {
+				u16 v = sim_rom_rd(off + i);
+				fwrite(&v, 2, 1, stdout);
+			}
+		} else if (op == 'P') {
+			fwrite(sram, 1, sizeof(sram), stdout);
+		} else if (op == 'Q') {
+			u32 off, len;
+			if (!readFull(&off, 4) || !readFull(&len, 4) || off > sizeof(sram) || len > sizeof(sram) - off ||
+				!readFull((u8 *)sram + off, len)) break;
+		} else if (op == 'X') {
+			winBase = 0;
+			winLocked = 0;
+			winReg[0] = winReg[1] = 0;
+			sramBank = 0;
 		} else if (op == 'S') {
 			writeU32(6);
 			writeU32((u32)sProg); writeU32((u32)sBuf); writeU32((u32)sErase);

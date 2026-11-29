@@ -30,7 +30,7 @@ let gbaReady = false;         // the dumper answered, so the action buttons are 
 let gbaRestoreData = null;    // the .sav file picked for Restore Save
 let gbaRestoreName = "";      // its file name
 let gbaCartInfo = null;       // last cartridge info read, used to name saved files
-let gbaFlasher = null;        // GbaFlashcart while a flash cart operation runs
+let gbaFlasher = null;        // GbaFlashcart (or ChisFlashCart) while a flash cart operation runs
 let gbaFlashRom = null;       // { name, data } of the ROM to write to a flash cart
 let gbaFlashDetected = null;  // last GbaFlashcart.detect() result
 // The GBA protocol needs 3.3V + 32-bit timing; the GB/GBC side needs 5V +
@@ -184,9 +184,10 @@ function updateButtons() {
     document.getElementById("gbaEraseBtn").disabled = gbaActionsOff;
     document.getElementById("gbaRestoreBtn").disabled = gbaActionsOff || !gbaRestoreData;
     document.getElementById("gbaFlashDetectBtn").disabled = gbaActionsOff;
-    document.getElementById("gbaFlashWriteBtn").disabled = gbaActionsOff || !gbaFlashRom;
+    document.getElementById("gbaFlashWriteBtn").disabled = gbaActionsOff || !gbaFlashRom || chisActive();
     document.getElementById("gbaFlashProfile").disabled = linkBusy;
     document.getElementById("gbaFlashEraseRest").disabled = linkBusy;
+    chisUpdateButtons(gbaActionsOff, linkBusy);
 }
 
 function formatSize(bytes) {
@@ -369,6 +370,7 @@ function resetGbaSession() {
     gbaLinkConfigured = false;
     document.getElementById("gbaFlashPanel").hidden = true;
     renderCart("gbaCartPanel", CART_NOT_READ);
+    chisReset();
 }
 
 async function toggleConnect(kind = 'usb') {
@@ -1077,6 +1079,7 @@ async function sendGbaDumper() {
         } else {
             gbaLinkConfigured = true; // multiboot left the link set up this way
             gbaClient = new GbaCartClient(usb, log);
+            chisReset();
             setProgress(100, "");
             await delay(800); // give the dumper time to start
             setStatus("Waiting for the dumper...", "busy");
@@ -1108,6 +1111,7 @@ async function gbaAlreadyLoaded() {
         log("--- GBA: adopting an already-running dumper payload ---");
         await gbaConfigureLink(true);
         gbaClient = new GbaCartClient(usb, log);
+        chisReset();
         setStatus("Looking for the dumper...", "busy");
         if (await gbaClient.ping(5000)) {
             gbaReady = true;
@@ -1248,6 +1252,12 @@ function fillFlashProfileList() {
     if (typeof GbaFlashcart === "undefined" || typeof FLASHCART_PROFILES === "undefined") return;
     const profiles = GbaFlashcart.flashableProfiles(FLASHCART_PROFILES)
         .slice().sort((a, b) => a.names[0].localeCompare(b.names[0]));
+    // A multi-game cart, handled by chisflash_ui.js rather than as a
+    // single-ROM cart type.
+    const chis = document.createElement("option");
+    chis.value = CHIS_PROFILE;
+    chis.textContent = "ChisFlash 1.0G (multi-game cart)";
+    select.appendChild(chis);
     for (const p of profiles) {
         const opt = document.createElement("option");
         opt.value = p.id;
@@ -1258,7 +1268,7 @@ function fillFlashProfileList() {
 
 function selectedFlashProfile() {
     const id = document.getElementById("gbaFlashProfile").value;
-    return id ? FLASHCART_PROFILES.find(p => p.id === id) : null;
+    return (id && FLASHCART_PROFILES.find(p => p.id === id)) || null;
 }
 
 function flashSizeText(det) {
@@ -1290,22 +1300,6 @@ async function gbaFlashDetectInner(flasher) {
     return det;
 }
 
-async function gbaFlashDetect() {
-    await runGbaOp("Detecting the flash cart", async () => {
-        gbaFlasher = new GbaFlashcart(gbaClient, { log });
-        try {
-            await gbaFlashDetectInner(gbaFlasher);
-        } catch (e) {
-            gbaFlashDetected = null;
-            if (e.code === "no-flash") renderFlashResult("gbaFlashPanel", { error: e.message });
-            e.message += olderPayloadHint(e);
-            throw e;
-        } finally {
-            gbaFlasher = null;
-        }
-    });
-}
-
 async function gbaFlashWrite() {
     if (!gbaFlashRom) return;
     const manual = selectedFlashProfile();
@@ -1319,7 +1313,13 @@ async function gbaFlashWrite() {
         gbaFlasher = flasher;
         try {
             if (!manual) {
-                await gbaFlashDetectInner(flasher);
+                const det = await gbaFlashDetectInner(flasher);
+                // A chip bigger than the 32 MB a GBA sees belongs to a
+                // multi-game cart; a ROM written here would replace its menu.
+                if (det.cfi && det.cfi.deviceSize > 0x2000000 && !det.profile.flash_bank_select_type) {
+                    throw new Error("This cart's chip is bigger than one game can be, so it's a multi-game cart. " +
+                        "Click Detect Flash Cart to see its games. To write a single ROM to it anyway, pick its cart type first.");
+                }
             } else {
                 log(`Using the chosen cart type: ${manual.names[0]}`);
             }
@@ -1463,7 +1463,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("gbaRestoreFile").addEventListener("change", (e) => {
         loadGbaRestoreFile(e.target.files[0]);
     });
-    document.getElementById("gbaFlashDetectBtn").addEventListener("click", gbaFlashDetect);
+    document.getElementById("gbaFlashDetectBtn").addEventListener("click", chisDetect);
     document.getElementById("gbaFlashWriteBtn").addEventListener("click", gbaFlashWrite);
     document.getElementById("gbaFlashFile").addEventListener("change", (e) => {
         loadGbaFlashFile(e.target.files[0]);

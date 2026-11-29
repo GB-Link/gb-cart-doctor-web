@@ -378,6 +378,21 @@ u32 cartOpsRun(const u8 *buf, u32 len, u32 *result, u32 resultWords)
 		case OP_SHOW:
 			show(a, b);
 			break;
+		case OP_WR8S:
+			if (!IN_BUF(a, c)) {
+				status = ST_BAD_OP;
+				goto done;
+			}
+			for (i = 0; i < c; i++)
+				sramWr((b + i) & 0xFFFF, buf[a + i]);
+			break;
+		case OP_CRC8S: {
+			u32 crc = 0xFFFFFFFF;
+			for (i = 0; i < b; i++)
+				crc = crcTable[(crc ^ sramRd((a + i) & 0xFFFF)) & 0xFF] ^ (crc >> 8);
+			PUT(~crc);
+			break;
+		}
 		case OP_SRCMD:
 			srCmdOn = b <= 0xFFFF;
 			srCmdAddr = a & ROM_MASK;

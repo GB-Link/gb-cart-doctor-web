@@ -10,76 +10,12 @@
  */
 
 import { strict as assert } from "node:assert";
-import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { SimCart, removeSim } from "./flashsim/simcart.mjs";
 
 const require = createRequire(import.meta.url);
 const { GbaFlashcart } = require("../gba_flash.js");
 const { FLASHCART_PROFILES } = require("../flashcart_profiles.js");
-
-const here = dirname(fileURLToPath(import.meta.url));
-const workDir = mkdtempSync(join(tmpdir(), "flashsim-"));
-const simBin = join(workDir, "flashsim");
-execFileSync("cc", ["-O2", "-Wall", "-DCARTOPS_SIM", `-I${join(here, "flashsim")}`, "-o", simBin,
-    join(here, "flashsim", "flashsim.c"),
-    join(here, "..", "..", "source", "gba_cart_dumper", "source", "cartops.c")], { stdio: "inherit" });
-
-/**
- * Runs one flashsim process. Offers runOps() like the page's GBA client,
- * plus calls to read back the chip and its counters.
- */
-class SimCart {
-    constructor(args) {
-        this.proc = spawn(simBin, args, { stdio: ["pipe", "pipe", "inherit"] });
-        this.buf = Buffer.alloc(0);
-        this.waiter = null;
-        this.runs = 0;
-        this.uploaded = 0;
-        this.proc.stdout.on("data", (d) => {
-            this.buf = Buffer.concat([this.buf, d]);
-            if (this.waiter) { const w = this.waiter; this.waiter = null; w(); }
-        });
-    }
-    async _read(n) {
-        while (this.buf.length < n) await new Promise((r) => (this.waiter = r));
-        const out = this.buf.subarray(0, n);
-        this.buf = this.buf.subarray(n);
-        return Buffer.from(out);
-    }
-    async runOps(buf) {
-        assert.equal(buf.length % 256, 0, "op buffer not section-aligned");
-        assert.ok(buf.length <= 0x20000, "op buffer too large");
-        this.runs++;
-        this.uploaded += buf.length;
-        const head = Buffer.alloc(5);
-        head[0] = "R".charCodeAt(0);
-        head.writeUInt32LE(buf.length, 1);
-        this.proc.stdin.write(Buffer.concat([head, Buffer.from(buf)]));
-        const n = (await this._read(4)).readUInt32LE(0);
-        const words = await this._read(n * 4);
-        return new Uint32Array(words.buffer.slice(words.byteOffset, words.byteOffset + n * 4));
-    }
-    async dump(off, len) {
-        const head = Buffer.alloc(9);
-        head[0] = "D".charCodeAt(0);
-        head.writeUInt32LE(off, 1);
-        head.writeUInt32LE(len, 5);
-        this.proc.stdin.write(head);
-        return this._read(len);
-    }
-    async stats() {
-        this.proc.stdin.write(Buffer.from("S"));
-        const n = (await this._read(4)).readUInt32LE(0);
-        const b = await this._read(n * 4);
-        const v = (i) => b.readUInt32LE(i * 4);
-        return { prog: v(0), buf: v(1), erase: v(2), chip: v(3), errors: v(4), overprog: v(5) };
-    }
-    close() { this.proc.stdin.end(); }
-}
 
 function makeRom(size, seed) {
     const rom = new Uint8Array(size);
@@ -348,6 +284,6 @@ for (const t of tests) {
         console.log(`  FAIL ${t.name}\n       ${e.stack || e}`);
     }
 }
-rmSync(workDir, { recursive: true, force: true });
+removeSim();
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

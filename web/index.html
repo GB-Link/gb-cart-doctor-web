@@ -350,11 +350,7 @@
                         </div>
 
                         <div class="tab-panel" data-tabs="gba" data-panel="flash" hidden>
-                            <p class="lead">For repro ("bootleg") carts and flash carts.</p>
-                            <div class="callout callout-warn">
-                                <svg class="ic"><use href="#i-warn"/></svg>
-                                <div><b>This overwrites the ROM on the cart.</b> Carts that keep their save in the flash chip itself (batteryless saves) may lose it; dump the save first. Saves on a battery-backed chip aren't touched.</div>
-                            </div>
+                            <p class="lead">For repro ("bootleg") carts and flash carts. A <b>ChisFlash 1.0G</b> multi-game cart is recognised too, and shows its games here to back up, add and remove.</p>
                             <div class="flash-row">
                                 <button id="gbaFlashDetectBtn" class="btn" disabled><svg class="ic"><use href="#i-chip"/></svg>Detect Flash Cart</button>
                                 <div id="gbaFlashPanel" class="flash-result" hidden></div>
@@ -364,6 +360,18 @@
                                 <select id="gbaFlashProfile" class="select">
                                     <option value="">Detect automatically</option>
                                 </select>
+                            </div>
+                            <div id="chisNotice" class="callout callout-warn" hidden>
+                                <svg class="ic"><use href="#i-warn"/></svg>
+                                <div id="chisNoticeText"></div>
+                            </div>
+
+                            <p id="chisHint" class="file-note" hidden>Click <b>Detect Flash Cart</b> to read the games on the cart.</p>
+
+                            <div id="gbaFlashSingle" class="flash-single">
+                            <div class="callout callout-warn">
+                                <svg class="ic"><use href="#i-warn"/></svg>
+                                <div><b>This overwrites the ROM on the cart.</b> Carts that keep their save in the flash chip itself (batteryless saves) may lose it; dump the save first. Saves on a battery-backed chip aren't touched.</div>
                             </div>
                             <label class="drop" data-for="gbaFlashFile">
                                 <input type="file" id="gbaFlashFile" accept=".gba,.bin,application/octet-stream">
@@ -379,7 +387,81 @@
                                 <button id="gbaFlashWriteBtn" class="btn btn-danger" disabled>Write ROM</button>
                             </div>
                             <p class="fine">Writing takes about 2 minutes per 4&nbsp;MB. Parts that already hold the right data are skipped, so writing the same ROM again, or finishing a cancelled write, is quick. Everything written is read back and checked.</p>
+                            </div>
+
+                            <div id="chisBody" hidden>
+                                <div class="subsection">
+                                    <h3>Games</h3>
+                                    <div id="chisDrop" class="sd-table-wrap">
+                                        <table class="sd-table chis-table">
+                                            <thead><tr><th></th><th>Title</th><th class="sd-size">Size</th><th>Save</th><th></th></tr></thead>
+                                            <tbody id="chisRows"></tbody>
+                                        </table>
+                                        <p id="chisEmpty" class="sd-empty" hidden>No games on this cart yet.</p>
+                                        <div class="sd-drop-hint">Drop <code>.gba</code> files to add them</div>
+                                    </div>
+                                    <div class="sd-write-row">
+                                        <button id="chisAddBtn" class="btn btn-sm" disabled><svg class="ic"><use href="#i-upload"/></svg>Add Games</button>
+                                        <input type="file" id="chisAddInput" accept=".gba,.bin,application/octet-stream" multiple hidden>
+                                        <input type="file" id="chisSaveInput" accept=".sav,.srm,application/octet-stream" hidden>
+                                        <input type="file" id="chisCoverInput" accept="image/*" hidden>
+                                        <span id="chisSpace" class="fine"></span>
+                                    </div>
+                                </div>
+
+                                <div class="subsection">
+                                    <h3>Menu</h3>
+                                    <div class="field">
+                                        <label class="field-label" for="chisMenu">The menu the cart starts in</label>
+                                        <select id="chisMenu" class="select"></select>
+                                    </div>
+                                    <input type="file" id="chisMenuInput" accept=".gba,application/octet-stream" hidden>
+                                    <div id="chisNewLayout" hidden>
+                                        <div class="field">
+                                            <label class="field-label" for="chisSaves">How this cart keeps saves</label>
+                                            <select id="chisSaves" class="select">
+                                                <option value="">Choose…</option>
+                                                <option value="battery">On a save chip (the cart has a battery or FRAM)</option>
+                                                <option value="flash">Inside the flash chip (batteryless cart)</option>
+                                            </select>
+                                        </div>
+                                        <label class="check" id="chisFragmentsRow" hidden>
+                                            <input type="checkbox" id="chisFragments">
+                                            <span><b>Fragment management.</b> This cart can run a game stored in scattered pieces, so free space never has to be in one block. Needs one of the Switch-style menus.</span>
+                                        </label>
+                                    </div>
+                                    <label class="check" id="chisFreshRow">
+                                        <input type="checkbox" id="chisFresh">
+                                        <span><b>Start the cart over.</b> Removes every game and every save on it, and sets it up from scratch.</span>
+                                    </label>
+                                    <p id="chisSummary" class="file-note"></p>
+                                    <div class="btn-row">
+                                        <button id="chisApplyBtn" class="btn btn-danger" disabled>Write Changes</button>
+                                        <button id="chisDiscardBtn" class="btn btn-ghost" disabled>Discard Changes</button>
+                                    </div>
+                                </div>
+
+                                <div class="subsection">
+                                    <h3>Whole cart</h3>
+                                    <p class="fine">A backup holds everything: the menu, every game and the saves filed in the flash chip. Writing one back replaces all of it.</p>
+                                    <div class="btn-row">
+                                        <button id="chisBackupBtn" class="btn" disabled>Back Up Whole Cart</button>
+                                    </div>
+                                    <label class="drop" data-for="chisImageFile">
+                                        <input type="file" id="chisImageFile" accept=".gba,.bin,application/octet-stream">
+                                        <svg class="drop-icon"><use href="#i-upload"/></svg>
+                                        <span class="drop-title">Choose a cart image</span>
+                                        <span class="drop-sub">a backup, or a multi-game image built on a computer</span>
+                                    </label>
+                                    <div class="btn-row">
+                                        <button id="chisImageBtn" class="btn btn-danger" disabled>Write Image</button>
+                                    </div>
+                                </div>
+                                                            <p class="fine">Reading a game takes about 1.5 minutes per 4&nbsp;MB and writing one about 2 minutes per 4&nbsp;MB; empty space takes almost no time. Everything written is read back and checked, and the game list is written last, so a write that stops early leaves the cart as it was.</p>
+                                <p class="fine">The menus are from <a href="https://github.com/ChisLightyear/ChisFlash-Tools-Exp" target="_blank" rel="noopener">ChisFlash Tools</a> and derive from Lesserkuma's GBA Multi Game Menu (GPL-3.0).</p>
+                            </div>
                         </div>
+
                     </section>
                 </div>
             </div>
@@ -411,7 +493,7 @@
     </main>
 
     <footer class="app-footer">
-        <span>Version 1.6.1</span>
+        <span>Version 1.7.0</span>
         <span class="sep">·</span>
         <span>Needs the <a href="https://github.com/GB-Link/GBLink-Firmware" target="_blank" rel="noopener">GB-Link firmware</a></span>
         <span class="sep">·</span>
@@ -436,6 +518,9 @@
     <script src="gba_cart.js"></script>
     <script src="flashcart_profiles.js"></script>
     <script src="gba_flash.js"></script>
+    <script src="chisflash_build.js"></script>
+    <script src="chisflash_patch.js"></script>
+    <script src="chisflash.js"></script>
     <script src="dump_receiver_fast.js"></script>
     <script src="restore_sender_fast.js"></script>
     <script src="gb_cart.js"></script>
@@ -443,6 +528,7 @@
     <script src="gb_flash.js"></script>
     <script src="ezjr_sd.js"></script>
     <script src="ezjr_ui.js"></script>
+    <script src="chisflash_ui.js"></script>
     <script src="app.js"></script>
     <script src="launcher-return.js"></script>
 </body>
