@@ -599,8 +599,11 @@ class ChisFlashCart {
     }
 
     /**
-     * Write a game's save. The file must be the size of the game's save
-     * memory. Returns { kind }.
+     * Write a game's save. Carts and tools give the same game different
+     * amounts of save memory (the list on the cart says how much), so the
+     * file needn't match: a longer one is cut to fit and a shorter one goes
+     * at the start. Returns { kind, bytes, cut }: how much was written, and
+     * how much of the file was left out.
      */
     restoreSave(game, data, onProgress) {
         return this._session(() => this._restoreSave(game, data, onProgress));
@@ -609,16 +612,19 @@ class ChisFlashCart {
     async _restoreSave(game, data, onProgress) {
         const loc = await this.saveLocation(game);
         if (loc.kind === "none") throw new ChisFlashError("no-save", `${game.title} has no save on this cart.`);
-        if (data.length !== loc.bytes) {
-            throw new ChisFlashError("size-mismatch", `The save file is ${data.length} bytes but ${game.title}'s save is ${loc.bytes}.`);
-        }
+        if (!data.length) throw new ChisFlashError("size-mismatch", "The save file is empty.");
+        const cut = Math.max(0, data.length - loc.bytes);
+        if (cut) data = data.subarray(0, loc.bytes);
+        const done = { kind: loc.kind, bytes: data.length, cut };
         if (loc.kind === "chip") {
             await this._writeSram(data, onProgress);
             // The new save's bytes 2 and 3 went through the bank register
             // too. They are now what must be left in the chip.
-            this.shadow = data.slice(2, 4);
-            this.clobbered = true;
-            return { kind: loc.kind };
+            if (data.length > 3) {
+                this.shadow = data.slice(2, 4);
+                this.clobbered = true;
+            }
+            return done;
         }
         const S = this.cart.sectorSize;
         const first = Math.floor(loc.address / S) * S, last = Math.ceil((loc.address + data.length) / S) * S;
@@ -632,7 +638,7 @@ class ChisFlashCart {
         const jobs = [];
         for (let a = first; a < last; a += S) jobs.push({ addr: a, data: area.subarray(a - first, a - first + S) });
         await this.fc.writeSectors(jobs, { onProgress: onProgress ? (d, t, phase) => phase === "write" && onProgress(d, t) : undefined });
-        return { kind: loc.kind };
+        return done;
     }
 
     // ------------------------------------------------------------ writing

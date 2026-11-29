@@ -558,13 +558,24 @@ async function chisDumpSave(game) {
 
 async function chisRestoreSave(game, file) {
     const data = new Uint8Array(await file.arrayBuffer());
+    // How much save memory a game has on the cart is up to whoever put it
+    // there, so files of another size are common: say what will happen.
+    let sizeNote = "";
+    if (chisState.layout.battery && data.length !== game.saveBytes) {
+        const [has, room] = formatSizes(data.length, game.saveBytes);
+        sizeNote = data.length > game.saveBytes
+            ? ` The file is ${has}, but this game has ${room} of save memory on the cart, so only the first ${room} will be written. ` +
+              "That's right for a save from a cart that gave the game more room than it uses."
+            : ` The file is ${has} and this game has ${room} of save memory on the cart; the file goes at the start of it.`;
+    }
     if (!await confirmAction(`Replace ${game.title}'s save?`,
-        `${game.title}'s save on the cart will be replaced with ${file.name} (${formatSize(data.length)}).`, "Restore Save")) {
+        `${game.title}'s save on the cart will be replaced with ${file.name} (${formatSize(data.length)}).${sizeNote}`, "Restore Save")) {
         return;
     }
     await chisOp(`Restoring ${game.title}'s save`, async (cart) => {
         const res = await cart.restoreSave(game, data, gbaProgress("Written", Date.now()));
-        log(`${game.title}'s save restored from ${file.name}.`, "success");
+        log(`${game.title}'s save restored from ${file.name}` +
+            (res.cut ? `: the first ${formatSize(res.bytes)} of it, which is all the save memory the game has here.` : "."), "success");
         setStatus("Save restored", "ok");
         setProgress(100, res.kind === "chip"
             ? "Written to the save chip. The page may ask you to take the cartridge out and put it back before its next job."
@@ -725,10 +736,16 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!file || !pick) return;
         if (pick.game) return chisRestoreSave(pick.game, file);
         const data = new Uint8Array(await file.arrayBuffer());
-        const want = ChisBuild.CHIS.SAVE_BYTES[pick.pending.prep.saveType];
-        if (data.length !== want) {
-            log(`${file.name} is ${formatSizes(data.length, want)[0]}, but ${pick.pending.title}'s save is ${formatSizes(data.length, want)[1]}. It was left out.`, "error");
+        // The game gets enough save memory to hold the whole file.
+        const sizes = ChisBuild.CHIS.SAVE_BYTES;
+        const fits = sizes.findIndex((n) => n >= data.length);
+        if (!data.length || fits < 0) {
+            log(`${file.name} is ${formatSize(data.length)}, which isn't a GBA save this cart can hold. It was left out.`, "error");
             return;
+        }
+        if (fits > pick.pending.prep.saveType) {
+            log(`${pick.pending.title} gets ${CHIS_SAVE_LABELS[fits]} of save memory to hold ${file.name}.`);
+            pick.pending.saveChosen = pick.pending.prep.saveType = fits;
         }
         pick.pending.save = data;
         pick.pending.saveName = file.name.length > 18 ? file.name.slice(0, 16) + "…" : file.name;

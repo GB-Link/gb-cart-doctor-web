@@ -449,7 +449,17 @@ test("restoreSave survives an upload corruption via payload NAK + resend", async
     assert.deepEqual(env.committed, file);
 });
 
-test("restoreSave refuses a size mismatch without touching the cart", async () => {
+test("restoreSave leaves out data after the save", async () => {
+    const env = makeEnv({ savesize: 0x8000 });
+    const { client } = makeClient(env);
+    const file = new Uint8Array(0x8000 + 0x10);
+    for (let i = 0; i < file.length; i++) file[i] = (i * 29 + 3) & 0xFF;
+    const res = await client.restoreSave(file, () => {});
+    assert.deepEqual(res, { savesize: 0x8000, extra: 0x10 });
+    assert.deepEqual(env.committed, file.subarray(0, 0x8000));
+});
+
+test("restoreSave refuses a file shorter than the save without touching the cart", async () => {
     const env = makeEnv({ savesize: 0x8000 });
     const { client } = makeClient(env);
     const file = new Uint8Array(0x2000);

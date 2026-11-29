@@ -226,11 +226,21 @@ test("saves: filed in a flash slot, and in the save chip for the game played las
         assert.ok(sameBytes(got.data, save0));
 
         const save1 = Uint8Array.from({ length: 0x10000 }, (_, i) => (i * 13 + 5) & 0xFF);
-        await assert.rejects(cart.restoreSave(bravo, save1.subarray(0, 0x8000)), (e) => e.code === "size-mismatch");
         const res = await cart.restoreSave(bravo, save1);
-        assert.equal(res.kind, "slot");
+        assert.deepEqual(res, { kind: "slot", bytes: 0x10000, cut: 0 });
         assert.ok(sameBytes((await cart.dumpSave(bravo)).data, save1));
         assert.ok(sameBytes((await cart.dumpSave(alpha)).data, save0), "the neighbouring slot is untouched");
+
+        // Another tool may have given the game more or less save memory:
+        // a longer file is cut to fit, a shorter one goes at the start.
+        const long = Uint8Array.from({ length: 0x20000 }, (_, i) => (i * 17 + 4) & 0xFF);
+        assert.deepEqual(await cart.restoreSave(bravo, long), { kind: "slot", bytes: 0x10000, cut: 0x10000 });
+        assert.ok(sameBytes((await cart.dumpSave(bravo)).data, long.subarray(0, 0x10000)));
+        const short = Uint8Array.from({ length: 0x2000 }, (_, i) => (i * 19 + 6) & 0xFF);
+        assert.deepEqual(await cart.restoreSave(bravo, short), { kind: "slot", bytes: 0x2000, cut: 0 });
+        assert.ok(sameBytes((await cart.dumpSave(bravo)).data.subarray(0, 0x2000), short));
+        await assert.rejects(cart.restoreSave(bravo, new Uint8Array(0)), (e) => e.code === "size-mismatch");
+        await cart.restoreSave(bravo, save1);
 
         // Play Bravo: the menu notes it in the status, and the game's
         // newest save is in the save chip until the menu next starts a game.

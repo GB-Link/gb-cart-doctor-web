@@ -497,8 +497,9 @@ class GbaCartClient {
     }
 
     /**
-     * Write `data` into the cartridge save memory. Refused unless data.length
-     * exactly matches the detected save size.
+     * Write `data` into the cartridge save memory. Data after the save (a
+     * file longer than the save memory) is left out; a file shorter than
+     * the save memory is refused. Returns { savesize, extra }.
      */
     async restoreSave(data, onProgress) {
         await this._command(GBA_CART.CMD_RESTORE);
@@ -511,7 +512,7 @@ class GbaCartClient {
         if (savesize === 0) {
             throw new GbaCartError("no-save", "This cartridge has no save memory");
         }
-        if (data.length !== savesize) {
+        if (data.length < savesize) {
             // The GBA is waiting for M_GO. Anything else sends it back to
             // idle without touching the cart.
             await this._xfer(GBA_CART.M_ABORT);
@@ -519,11 +520,11 @@ class GbaCartClient {
                 `Save file is ${data.length} bytes but the cart expects ${savesize}`);
         }
         await this._xfer(GBA_CART.M_GO);
-        await this._streamOut(data, onProgress);
+        await this._streamOut(data.subarray(0, savesize), onProgress);
         // EEPROM writes take seconds; erasing and writing a 128 KB flash save
         // can take a minute or more.
         await this._waitDone(180000);
-        return { savesize };
+        return { savesize, extra: data.length - savesize };
     }
 
     /** Zero-fill the cartridge save memory. Returns { savesize }. */

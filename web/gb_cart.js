@@ -414,17 +414,20 @@ function parseGbHeader(h) {
 
 /**
  * The part of a .sav file that goes into the cartridge's save memory, as
- * { save, clockRecord }: the whole file, or for a cartridge with a clock, the
- * save without the clock record an emulator added after it (clockRecord = its
- * length). null when the file doesn't fit the cartridge.
+ * { save, extra, clockRecord }. A file longer than the save memory has
+ * `extra` bytes after the save that are left out; on a cartridge with a
+ * clock, a short tail is the clock record an emulator adds (clockRecord =
+ * its length). null when the file is too short for the cartridge.
  */
 function gbSaveForCart(data, header) {
     const size = header.ramSize;
-    if (!size) return null;
-    if (data.length === size) return { save: data, clockRecord: 0 };
+    if (!size || data.length < size) return null;
     const extra = data.length - size;
-    if (header.clock && extra > 0 && extra <= GB_CLOCK_RECORD_MAX) return { save: data.slice(0, size), clockRecord: extra };
-    return null;
+    return {
+        save: extra ? data.slice(0, size) : data,
+        extra,
+        clockRecord: header.clock && extra > 0 && extra <= GB_CLOCK_RECORD_MAX ? extra : 0,
+    };
 }
 
 /**

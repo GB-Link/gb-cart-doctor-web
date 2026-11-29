@@ -338,10 +338,12 @@ function updateRestoreNotes() {
             p.classList.add("ok");
             p.textContent = `Matches the cartridge's ${formatSize(size)} save memory.` +
                 (clockRecord ? ` ${clockRecordNote(clockRecord)}` : "");
+        } else if (data.length > size) {
+            p.textContent = extraDataNote(data.length, size);
         } else {
             const [cart, file] = formatSizes(size, data.length);
             p.classList.add("bad");
-            p.textContent = `The cartridge's save memory is ${cart}; this file is ${file}.`;
+            p.textContent = `The cartridge's save memory is ${cart}; this file is only ${file}.`;
         }
     };
     const gbOk = gbHeader && gbHeader.headerOk;
@@ -353,6 +355,13 @@ function updateRestoreNotes() {
 function describeClock([seconds, minutes, hours, dayLow, dayHigh]) {
     const time = `day ${dayLow + (dayHigh & 1) * 256}, ${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     return dayHigh & 0x40 ? `The cartridge's clock is stopped at ${time}.` : `The cartridge's clock reads ${time}.`;
+}
+
+// What happens to a save file that is longer than the cartridge's save memory.
+function extraDataNote(fileBytes, saveBytes) {
+    const [file, cart] = formatSizes(fileBytes, saveBytes);
+    return `This file is ${file} and the cartridge's save memory is ${cart}: only the first ${cart} is written. ` +
+        "That's right when the rest is extra data added after the save, and wrong if the save is from a game with a bigger save.";
 }
 
 function clockRecordNote(bytes) {
@@ -779,9 +788,12 @@ async function gbDumpSave() {
 
 async function gbRestoreSave() {
     if (!gbRestoreData) return;
+    const gbSize = gbHeader && gbHeader.headerOk ? gbHeader.ramSize : 0;
+    const gbFit = gbSize ? gbSaveForCart(gbRestoreData, gbHeader) : null;
     if (!await confirmAction("Overwrite the save?",
         `The save on the inserted cartridge will be replaced with ${gbRestoreName} ` +
-        `(${formatSize(gbRestoreData.length)}). This can't be undone.`, "Restore Save")) {
+        `(${formatSize(gbRestoreData.length)}). This can't be undone.` +
+        (gbFit && gbFit.extra && !gbFit.clockRecord ? ` ${extraDataNote(gbRestoreData.length, gbSize)}` : ""), "Restore Save")) {
         return;
     }
     await runGbOp("Restoring the save", async () => {
@@ -793,6 +805,7 @@ async function gbRestoreSave() {
             throw new Error(`The save file is ${file} but this cartridge's save memory is ${cart}.`);
         }
         if (fit.clockRecord) log(clockRecordNote(fit.clockRecord));
+        else if (fit.extra) log(extraDataNote(gbRestoreData.length, h.ramSize));
         const t0 = Date.now();
         const tx = new FastRestoreSender(usb, fit.save, log, { trigger: GBLINK.CMD_RESTORE, headerTimeoutMs: 5000 });
         await gbFastTransfer(tx, () => tx.sendRestore(gbSectionProgress("Sent", t0)));
@@ -1199,15 +1212,18 @@ async function gbaDumpBios() {
 
 async function gbaRestoreSave() {
     if (!gbaRestoreData) return;
+    const gbaSize = gbaCartInfo ? gbaCartInfo.savesize : 0;
     if (!await confirmAction("Overwrite the save?",
         `The save on the inserted cartridge will be replaced with ${gbaRestoreName} ` +
-        `(${formatSize(gbaRestoreData.length)}). This can't be undone.`, "Restore Save")) {
+        `(${formatSize(gbaRestoreData.length)}). This can't be undone.` +
+        (gbaSize && gbaRestoreData.length > gbaSize ? ` ${extraDataNote(gbaRestoreData.length, gbaSize)}` : ""), "Restore Save")) {
         return;
     }
     await runGbaOp("Restoring the save", async () => {
         const t0 = Date.now();
         log("Uploading save, then writing to the cartridge — flash carts can take a minute.");
-        await gbaClient.restoreSave(gbaRestoreData, gbaProgress("Sent", t0));
+        const res = await gbaClient.restoreSave(gbaRestoreData, gbaProgress("Sent", t0));
+        if (res.extra) log(extraDataNote(gbaRestoreData.length, res.savesize));
         log("GBA save restored. Power-cycle the cartridge and check in-game.", "success");
         setStatus("Save restored", "ok");
         setProgress(100, "Turn the GBA off and on with the cartridge to check it in-game.");
