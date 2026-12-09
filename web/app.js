@@ -30,7 +30,7 @@ let gbaReady = false;         // the dumper answered, so the action buttons are 
 let gbaRestoreData = null;    // the .sav file picked for Restore Save
 let gbaRestoreName = "";      // its file name
 let gbaCartInfo = null;       // last cartridge info read, used to name saved files
-let gbaFlasher = null;        // GbaFlashcart while a flash cart operation runs
+let gbaFlasher = null;        // GbaFlashcart (or ChisFlashCart) while a flash cart operation runs
 let gbaFlashRom = null;       // { name, data } of the ROM to write to a flash cart
 let gbaFlashDetected = null;  // last GbaFlashcart.detect() result
 // The GBA protocol needs 3.3V + 32-bit timing; the GB/GBC side needs 5V +
@@ -184,9 +184,10 @@ function updateButtons() {
     document.getElementById("gbaEraseBtn").disabled = gbaActionsOff;
     document.getElementById("gbaRestoreBtn").disabled = gbaActionsOff || !gbaRestoreData;
     document.getElementById("gbaFlashDetectBtn").disabled = gbaActionsOff;
-    document.getElementById("gbaFlashWriteBtn").disabled = gbaActionsOff || !gbaFlashRom;
+    document.getElementById("gbaFlashWriteBtn").disabled = gbaActionsOff || !gbaFlashRom || chisActive();
     document.getElementById("gbaFlashProfile").disabled = linkBusy;
     document.getElementById("gbaFlashEraseRest").disabled = linkBusy;
+    chisUpdateButtons(gbaActionsOff, linkBusy);
 }
 
 function formatSize(bytes) {
@@ -337,10 +338,12 @@ function updateRestoreNotes() {
             p.classList.add("ok");
             p.textContent = `Matches the cartridge's ${formatSize(size)} save memory.` +
                 (clockRecord ? ` ${clockRecordNote(clockRecord)}` : "");
+        } else if (data.length > size) {
+            p.textContent = extraDataNote(data.length, size);
         } else {
             const [cart, file] = formatSizes(size, data.length);
             p.classList.add("bad");
-            p.textContent = `The cartridge's save memory is ${cart}; this file is ${file}.`;
+            p.textContent = `The cartridge's save memory is ${cart}; this file is only ${file}.`;
         }
     };
     const gbOk = gbHeader && gbHeader.headerOk;
@@ -352,6 +355,13 @@ function updateRestoreNotes() {
 function describeClock([seconds, minutes, hours, dayLow, dayHigh]) {
     const time = `day ${dayLow + (dayHigh & 1) * 256}, ${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     return dayHigh & 0x40 ? `The cartridge's clock is stopped at ${time}.` : `The cartridge's clock reads ${time}.`;
+}
+
+// What happens to a save file that is longer than the cartridge's save memory.
+function extraDataNote(fileBytes, saveBytes) {
+    const [file, cart] = formatSizes(fileBytes, saveBytes);
+    return `This file is ${file} and the cartridge's save memory is ${cart}: only the first ${cart} is written. ` +
+        "That's right when the rest is extra data added after the save, and wrong if the save is from a game with a bigger save.";
 }
 
 function clockRecordNote(bytes) {
@@ -369,6 +379,7 @@ function resetGbaSession() {
     gbaLinkConfigured = false;
     document.getElementById("gbaFlashPanel").hidden = true;
     renderCart("gbaCartPanel", CART_NOT_READ);
+    chisReset();
 }
 
 async function toggleConnect(kind = 'usb') {
@@ -777,9 +788,12 @@ async function gbDumpSave() {
 
 async function gbRestoreSave() {
     if (!gbRestoreData) return;
+    const gbSize = gbHeader && gbHeader.headerOk ? gbHeader.ramSize : 0;
+    const gbFit = gbSize ? gbSaveForCart(gbRestoreData, gbHeader) : null;
     if (!await confirmAction("Overwrite the save?",
         `The save on the inserted cartridge will be replaced with ${gbRestoreName} ` +
-        `(${formatSize(gbRestoreData.length)}). This can't be undone.`, "Restore Save")) {
+        `(${formatSize(gbRestoreData.length)}). This can't be undone.` +
+        (gbFit && gbFit.extra && !gbFit.clockRecord ? ` ${extraDataNote(gbRestoreData.length, gbSize)}` : ""), "Restore Save")) {
         return;
     }
     await runGbOp("Restoring the save", async () => {
@@ -791,6 +805,7 @@ async function gbRestoreSave() {
             throw new Error(`The save file is ${file} but this cartridge's save memory is ${cart}.`);
         }
         if (fit.clockRecord) log(clockRecordNote(fit.clockRecord));
+        else if (fit.extra) log(extraDataNote(gbRestoreData.length, h.ramSize));
         const t0 = Date.now();
         const tx = new FastRestoreSender(usb, fit.save, log, { trigger: GBLINK.CMD_RESTORE, headerTimeoutMs: 5000 });
         await gbFastTransfer(tx, () => tx.sendRestore(gbSectionProgress("Sent", t0)));
@@ -1077,6 +1092,7 @@ async function sendGbaDumper() {
         } else {
             gbaLinkConfigured = true; // multiboot left the link set up this way
             gbaClient = new GbaCartClient(usb, log);
+            chisReset();
             setProgress(100, "");
             await delay(800); // give the dumper time to start
             setStatus("Waiting for the dumper...", "busy");
@@ -1108,6 +1124,7 @@ async function gbaAlreadyLoaded() {
         log("--- GBA: adopting an already-running dumper payload ---");
         await gbaConfigureLink(true);
         gbaClient = new GbaCartClient(usb, log);
+        chisReset();
         setStatus("Looking for the dumper...", "busy");
         if (await gbaClient.ping(5000)) {
             gbaReady = true;
@@ -1195,15 +1212,18 @@ async function gbaDumpBios() {
 
 async function gbaRestoreSave() {
     if (!gbaRestoreData) return;
+    const gbaSize = gbaCartInfo ? gbaCartInfo.savesize : 0;
     if (!await confirmAction("Overwrite the save?",
         `The save on the inserted cartridge will be replaced with ${gbaRestoreName} ` +
-        `(${formatSize(gbaRestoreData.length)}). This can't be undone.`, "Restore Save")) {
+        `(${formatSize(gbaRestoreData.length)}). This can't be undone.` +
+        (gbaSize && gbaRestoreData.length > gbaSize ? ` ${extraDataNote(gbaRestoreData.length, gbaSize)}` : ""), "Restore Save")) {
         return;
     }
     await runGbaOp("Restoring the save", async () => {
         const t0 = Date.now();
         log("Uploading save, then writing to the cartridge — flash carts can take a minute.");
-        await gbaClient.restoreSave(gbaRestoreData, gbaProgress("Sent", t0));
+        const res = await gbaClient.restoreSave(gbaRestoreData, gbaProgress("Sent", t0));
+        if (res.extra) log(extraDataNote(gbaRestoreData.length, res.savesize));
         log("GBA save restored. Power-cycle the cartridge and check in-game.", "success");
         setStatus("Save restored", "ok");
         setProgress(100, "Turn the GBA off and on with the cartridge to check it in-game.");
@@ -1248,6 +1268,12 @@ function fillFlashProfileList() {
     if (typeof GbaFlashcart === "undefined" || typeof FLASHCART_PROFILES === "undefined") return;
     const profiles = GbaFlashcart.flashableProfiles(FLASHCART_PROFILES)
         .slice().sort((a, b) => a.names[0].localeCompare(b.names[0]));
+    // A multi-game cart, handled by chisflash_ui.js rather than as a
+    // single-ROM cart type.
+    const chis = document.createElement("option");
+    chis.value = CHIS_PROFILE;
+    chis.textContent = "ChisFlash 1.0G (multi-game cart)";
+    select.appendChild(chis);
     for (const p of profiles) {
         const opt = document.createElement("option");
         opt.value = p.id;
@@ -1258,7 +1284,7 @@ function fillFlashProfileList() {
 
 function selectedFlashProfile() {
     const id = document.getElementById("gbaFlashProfile").value;
-    return id ? FLASHCART_PROFILES.find(p => p.id === id) : null;
+    return (id && FLASHCART_PROFILES.find(p => p.id === id)) || null;
 }
 
 function flashSizeText(det) {
@@ -1290,22 +1316,6 @@ async function gbaFlashDetectInner(flasher) {
     return det;
 }
 
-async function gbaFlashDetect() {
-    await runGbaOp("Detecting the flash cart", async () => {
-        gbaFlasher = new GbaFlashcart(gbaClient, { log });
-        try {
-            await gbaFlashDetectInner(gbaFlasher);
-        } catch (e) {
-            gbaFlashDetected = null;
-            if (e.code === "no-flash") renderFlashResult("gbaFlashPanel", { error: e.message });
-            e.message += olderPayloadHint(e);
-            throw e;
-        } finally {
-            gbaFlasher = null;
-        }
-    });
-}
-
 async function gbaFlashWrite() {
     if (!gbaFlashRom) return;
     const manual = selectedFlashProfile();
@@ -1319,7 +1329,13 @@ async function gbaFlashWrite() {
         gbaFlasher = flasher;
         try {
             if (!manual) {
-                await gbaFlashDetectInner(flasher);
+                const det = await gbaFlashDetectInner(flasher);
+                // A chip bigger than the 32 MB a GBA sees belongs to a
+                // multi-game cart; a ROM written here would replace its menu.
+                if (det.cfi && det.cfi.deviceSize > 0x2000000 && !det.profile.flash_bank_select_type) {
+                    throw new Error("This cart's chip is bigger than one game can be, so it's a multi-game cart. " +
+                        "Click Detect Flash Cart to see its games. To write a single ROM to it anyway, pick its cart type first.");
+                }
             } else {
                 log(`Using the chosen cart type: ${manual.names[0]}`);
             }
@@ -1463,7 +1479,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("gbaRestoreFile").addEventListener("change", (e) => {
         loadGbaRestoreFile(e.target.files[0]);
     });
-    document.getElementById("gbaFlashDetectBtn").addEventListener("click", gbaFlashDetect);
+    document.getElementById("gbaFlashDetectBtn").addEventListener("click", chisDetect);
     document.getElementById("gbaFlashWriteBtn").addEventListener("click", gbaFlashWrite);
     document.getElementById("gbaFlashFile").addEventListener("change", (e) => {
         loadGbaFlashFile(e.target.files[0]);

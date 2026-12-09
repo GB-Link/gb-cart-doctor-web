@@ -1,0 +1,21 @@
+Files in this folder
+====================
+
+These files are used by the ChisFlash 1.0G tab. They are not part of GB-Link
+Cart Doctor's own code and are included unchanged.
+
+menu_NS.gba, menu_NSLite.gba
+    The Switch-style menus from ChisFlash Multicart Menus, release
+    v2026.11.27-r5:
+    https://github.com/ChisLightyear/ChisFlash-Multicart-Menus
+
+lk_multimenu.gba, batteryless_payload_flash4_compat.bin
+    From ChisFlash Tools:
+    https://github.com/ChisLightyear/ChisFlash-Tools-Exp
+
+The menu binaries derive from projects by Lesserkuma, ZainDORp and orzgithub
+and are licensed under the GNU General Public License, version 3 (the LICENSE
+file at the top of this repository holds its text).
+
+The menus embed the Fusion Pixel font by TakWolf, licensed under the SIL Open
+Font License 1.1: see Fusion-Pixel-OFL-1.1.txt in this folder.

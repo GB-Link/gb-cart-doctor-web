@@ -166,6 +166,79 @@ Good to know:
 - If a ROM file ends in a run of 0xFF bytes, dumping it back leaves those off.
   The game plays the same, because an empty flash chip reads as 0xFF anyway.
 
+ChisFlash 1.0G multi-game carts
+-------------------------------
+
+The ChisFlash 1.0G is a 128 MB cart that holds several GBA games and starts in
+a menu. The **Flash Cart** tab recognises it and shows its games instead of
+the single-ROM controls. It does what the cart's own Windows tool, `ChisFlash
+Tools <https://github.com/ChisLightyear/ChisFlash-Tools-Exp>`_, does with a
+programmer, using a GBA instead.
+
+1. Send the multiboot as above and insert the cart.
+2. Click **Detect Flash Cart**. The page lists the games on the cart, each
+   with its size and save, and shows how much space is free. If the cart
+   isn't recognised by itself, choose **ChisFlash 1.0G** under **Cart type**
+   and detect again.
+3. Work from the list:
+
+   - **ROM** dumps a game, **Save** dumps its save, and **Restore** replaces
+     its save with a ``.sav`` file of the same size.
+   - **Remove** marks a game for removal.
+   - **Add Games** (or dropping ``.gba`` files on the list) adds games. You
+     can change each game's title as the menu will show it, and with a menu
+     that shows box art, click the empty picture to choose a cover.
+   - **Menu** picks the menu the cart starts in: the Switch-style menu with
+     box art, its lighter version, the classic list menu, or a menu ROM of
+     your own. Leave it on *Keep the cart's menu* to change only the games.
+
+4. Click **Write Changes**. Nothing is written before that, and the page asks
+   first. When it's done, turn the GBA off and on to start the cart's menu.
+
+A blank cart, or one that holds a single game, has to be set up first: pick a
+menu and say how the cart keeps saves (on a save chip, for carts with a
+battery or FRAM, or inside the flash chip, for batteryless carts), then add
+at least one game. **Start the cart over** does the same to a cart that's in
+use, removing every game and save on it.
+
+Games are prepared for the cart as they are added, the way ChisFlash Tools
+does it. A game made for an EEPROM or flash save is patched to save on the
+cart's save chip. On a batteryless cart, every game with a save is patched
+to keep it inside the flash chip. The list says what was done to each game.
+The files on your computer are not changed.
+
+A game takes up space in 4 MB steps, and can be up to 32 MB. A cart with a
+save chip has room for 24 saves (21 with fragment management). On most carts
+a game needs its space in one block. Carts with fragment management can use
+free space wherever it is; the page sees which kind the cart is.
+
+**Whole cart** backs up everything on the cart as one file, and writes such a
+file back. Images made with the Chis Multicart Builder can be written the
+same way.
+
+Good to know:
+
+- Reading a game takes about 1.5 minutes per 4 MB and writing one about 2
+  minutes per 4 MB. Empty space takes almost no time, in both directions.
+- Everything written is read back and checked. The game list is written
+  last, so a write that is cancelled or fails leaves the cart showing what it
+  did before. Writing the changes again finishes the job, skipping what's
+  already there.
+- On a cart with a save chip, the game played last keeps its newest save in
+  that chip until a game is next started from the cart's menu. **Save** reads
+  it from there.
+  With some saves the page can't work with the cart while one is waiting
+  like this. It then offers to file the save into the game's slot, as the
+  menu would.
+- After **Restore** has written a save to the save chip, the page may ask
+  you to take the cartridge out and put it back before its next job.
+- With only one game on the cart, the menu starts it straight away without
+  showing the list.
+- The menus are the ones ChisFlash Tools comes with.
+- To write one ROM to the cart the ordinary way instead, replacing its menu,
+  choose the cart's chip under **Cart type**.
+- Carts with a 256 MB chip are not supported.
+
 Writing ROMs to GB/GBC flash carts
 ----------------------------------
 
@@ -299,6 +372,12 @@ None of these need any hardware.
 
       node web/test/flashcart_test.mjs
 
+- ChisFlash 1.0G test, which sets up, changes and backs up a simulated
+  multi-game cart (needs a C compiler), and the test of the save patches::
+
+      node web/test/chisflash_test.mjs
+      node web/test/chisflash_patch_test.mjs
+
 - EZ Flash Jr SD card test, which runs the SD code against a simulated EZ
   Flash Jr and checks the FAT code against the operating system's own FAT
   driver (the FAT part needs macOS)::
@@ -359,6 +438,12 @@ Flash cart writing uses:
 - vrodin's `Burn2Slot <https://github.com/vrodin/Burn2Slot>`_ (MIT): the
   flash chip search for carts no known type matches, by way of the Burn2Slot
   for GB-Link port.
+
+ChisFlash 1.0G support follows ChisLightyear's `ChisFlash Tools
+<https://github.com/ChisLightyear/ChisFlash-Tools-Exp>`_: the cart's layout,
+the way games are prepared for it, and the menus in ``web/chisflash`` (see
+the notice there), which derive from Lesserkuma's GBA Multi Game Menu
+(GPL-3.0). The cart simulator's bank register follows mGBA's.
 
 EZ Flash Jr SD card support uses the register map worked out by lukesau's
 `ezgb <https://github.com/lukesau/ezgb>`_ reverse-engineering project. No

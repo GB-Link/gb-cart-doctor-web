@@ -46,6 +46,9 @@
 #define OP_SRCMD   12  /* a = ROM byte address, b = value to write before every
                           OP_WAIT read (some Sharp chips need it); b > 0xFFFF
                           turns it off                                          */
+#define OP_WR8S    13  /* a = data offset, b = SRAM address, c = bytes: write
+                          the data to the save chip                             */
+#define OP_CRC8S   14  /* a = SRAM address, b = bytes; reports the CRC-32        */
 
 #define OPV_BLANK   0xFFFFFFFF
 #define OPV_SAME    0xFFFFFFFF

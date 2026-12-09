@@ -56,7 +56,9 @@ const GBA_CART = {
     CMD_DUMP_BIOS: 5,
     CMD_INFO: 6,
     CMD_CART_RUN: 7,
+    CMD_DUMP_RANGE: 8,
 
+    ROM_WINDOW: 0x2000000,     // the GBA sees 32 MB of ROM at a time
     SECTION_BYTES: 0x100,
     SECTION_WORDS: 0x40,
     BIOS_BYTES: 0x4000,
@@ -457,6 +459,26 @@ class GbaCartClient {
         return { data, gamesize };
     }
 
+    /**
+     * Read `length` bytes of the cartridge's ROM area starting at `start`
+     * (both multiples of 256, inside the 32 MB the GBA sees), without
+     * looking for a header first. Multi-game carts use this after pointing
+     * the cart's bank register at the part they want. Sent like a ROM dump.
+     */
+    async dumpRange(start, length, onProgress) {
+        const C = GBA_CART;
+        if (length <= 0 || (start | length) % C.SECTION_BYTES || start + length > C.ROM_WINDOW) {
+            throw new GbaCartError("link", `Bad ROM range ${start}+${length}`);
+        }
+        await this._command(C.CMD_DUMP_RANGE);
+        const echo = await this._xferBatch([start, length, (~(start ^ length)) >>> 0]);
+        if (echo[1] !== start || echo[2] !== length) {
+            throw new GbaCartError("desync", "The GBA did not take the ROM range");
+        }
+        await this._waitDone(60000); // a scan for runs of repeated data
+        return this._streamRecords(length, onProgress);
+    }
+
     /** Dump the cartridge save. Returns { data, savesize }. */
     async dumpSave(onProgress) {
         await this._command(GBA_CART.CMD_DUMP_SAVE);
@@ -475,8 +497,9 @@ class GbaCartClient {
     }
 
     /**
-     * Write `data` into the cartridge save memory. Refused unless data.length
-     * exactly matches the detected save size.
+     * Write `data` into the cartridge save memory. Data after the save (a
+     * file longer than the save memory) is left out; a file shorter than
+     * the save memory is refused. Returns { savesize, extra }.
      */
     async restoreSave(data, onProgress) {
         await this._command(GBA_CART.CMD_RESTORE);
@@ -489,7 +512,7 @@ class GbaCartClient {
         if (savesize === 0) {
             throw new GbaCartError("no-save", "This cartridge has no save memory");
         }
-        if (data.length !== savesize) {
+        if (data.length < savesize) {
             // The GBA is waiting for M_GO. Anything else sends it back to
             // idle without touching the cart.
             await this._xfer(GBA_CART.M_ABORT);
@@ -497,11 +520,11 @@ class GbaCartClient {
                 `Save file is ${data.length} bytes but the cart expects ${savesize}`);
         }
         await this._xfer(GBA_CART.M_GO);
-        await this._streamOut(data, onProgress);
+        await this._streamOut(data.subarray(0, savesize), onProgress);
         // EEPROM writes take seconds; erasing and writing a 128 KB flash save
         // can take a minute or more.
         await this._waitDone(180000);
-        return { savesize };
+        return { savesize, extra: data.length - savesize };
     }
 
     /** Zero-fill the cartridge save memory. Returns { savesize }. */

@@ -71,7 +71,8 @@
 /* Command numbers, sent as 0x4742 plus the number. 1-5 are the original
  * Wii dumper's commands. 6 reads the ROM and save sizes and the cartridge
  * header. 7 runs a small program from the page, used to write flash carts
- * (see cartops.h). */
+ * (see cartops.h). 8 sends any part of the 32 MB the cartridge shows, for
+ * multi-game carts that the page switches between banks itself. */
 #define CMD_DUMP_ROM  1
 #define CMD_DUMP_SAVE 2
 #define CMD_RESTORE   3
@@ -79,7 +80,10 @@
 #define CMD_DUMP_BIOS 5
 #define CMD_INFO      6
 #define CMD_CART_RUN  7
-#define CMD_MAX       7
+#define CMD_DUMP_RANGE 8
+#define CMD_MAX       8
+
+#define ROM_WINDOW    0x02000000
 
 #define SECTION_BYTES 0x100
 #define SECTION_WORDS (SECTION_BYTES / 4)
@@ -263,12 +267,12 @@ static bool streamFromMaster(u8 *base, u32 len, bool progress)
 typedef struct { u32 start, count, value; } FillRun;
 #define MAX_FILL_RUNS (sizeof(save_data) / sizeof(FillRun))
 
-static u32 IWRAM_CODE __attribute__((noinline)) findFillRuns(u32 sections, FillRun *runs, u32 maxRuns)
+static u32 IWRAM_CODE __attribute__((noinline)) findFillRuns(u32 base, u32 sections, FillRun *runs, u32 maxRuns)
 {
 	u32 n = 0, s;
 	for(s = 0; s < sections; s++)
 	{
-		const u32 *p = (const u32 *)(0x08000000 + s * SECTION_BYTES);
+		const u32 *p = (const u32 *)(base + s * SECTION_BYTES);
 		u32 v = p[0], w;
 		for(w = 1; w < SECTION_WORDS; w++)
 			if(p[w] != v)
@@ -306,8 +310,8 @@ static inline __attribute__((always_inline)) u32 fillRunFrom(const FillRun *runs
 #define ROT1(c) (((c) << 1) | ((c) >> 31))
 
 /*
- * Send the whole ROM without waiting for an answer after each section. Each
- * record says where it belongs:
+ * Send the ROM from base on, without waiting for an answer after each
+ * section. Each record says where it belongs:
  *   data: R_DATA + section, the 64 words, check
  *   fill: R_FILL + section, value, count, check
  *   end:  R_END + section count, repeated until the page is finished
@@ -324,7 +328,7 @@ static inline __attribute__((always_inline)) u32 fillRunFrom(const FillRun *runs
  * between them. So the bar is drawn right after the next word is made
  * ready, while it waits for the page to clock it.
  */
-static bool IWRAM_CODE __attribute__((noinline)) streamRom(u32 sections, const FillRun *runs, u32 nruns)
+static bool IWRAM_CODE __attribute__((noinline)) streamRom(u32 base, u32 sections, const FillRun *runs, u32 nruns)
 {
 	u32 s = 0, fi = 0, rx;
 	bool draw = false;
@@ -358,7 +362,7 @@ static bool IWRAM_CODE __attribute__((noinline)) streamRom(u32 sections, const F
 			continue;
 		}
 		{
-			const vu32 *p = (const vu32 *)(0x08000000 + s * SECTION_BYTES);
+			const vu32 *p = (const vu32 *)(base + s * SECTION_BYTES);
 			u32 h = R_DATA | s, c = h, w;
 			SEND(h);
 			for(w = 0; w < SECTION_WORDS; w++)
@@ -534,6 +538,36 @@ int main(void) {
 			continue;
 		}
 
+		if(cmd == CMD_DUMP_RANGE)
+		{
+			/* The page sends where to start and how many bytes, then
+			 * both XORed and inverted, and checks the copies we send
+			 * back. Nothing here looks at the cartridge header: the
+			 * page has already pointed the cart's bank register at
+			 * the part it wants. */
+			u32 start = linkXfer(0);
+			u32 len = linkXfer(start);
+			u32 chk = linkXfer(len);
+			if(chk != ~(start ^ len) || len == 0
+				|| ((start | len) % SECTION_BYTES)
+				|| start >= ROM_WINDOW || len > ROM_WINDOW - start)
+				continue;
+			linkIdle();
+			uiActivity(ACT_SCANNING);
+			u32 runs = findFillRuns(0x08000000 + start, len / SECTION_BYTES,
+				(FillRun *)save_data, MAX_FILL_RUNS);
+			if(!linkDoneGate())
+			{
+				uiActivity(ACT_STOPPED);
+				continue;
+			}
+			uiActivity(ACT_SEND_ROM);
+			uiActivity(streamRom(0x08000000 + start, len / SECTION_BYTES,
+				(const FillRun *)save_data, runs) ?
+				ACT_ROM_DONE : ACT_STOPPED);
+			continue;
+		}
+
 		/* Every cartridge command checks the cartridge again, in case
 		 * it was swapped since last time. */
 		linkIdle();
@@ -546,7 +580,7 @@ int main(void) {
 		if(cmd == CMD_DUMP_ROM && gamesize > 0)
 		{
 			uiActivity(ACT_SCANNING);
-			fillRuns = findFillRuns((u32)gamesize / SECTION_BYTES,
+			fillRuns = findFillRuns(0x08000000, (u32)gamesize / SECTION_BYTES,
 				(FillRun *)save_data, MAX_FILL_RUNS);
 		}
 
@@ -575,7 +609,7 @@ int main(void) {
 		else if(cmd == CMD_DUMP_ROM)
 		{
 			uiActivity(ACT_SEND_ROM);
-			uiActivity(streamRom((u32)gamesize / SECTION_BYTES,
+			uiActivity(streamRom(0x08000000, (u32)gamesize / SECTION_BYTES,
 				(const FillRun *)save_data, fillRuns) ?
 				ACT_ROM_DONE : ACT_STOPPED);
 		}
